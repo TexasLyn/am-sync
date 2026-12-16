@@ -492,26 +492,51 @@ def sync(out, uid, write=False):
 
 def main():
     os.umask(0o077)
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(
+        description="Apple Music 喜爱歌曲 → 网易云我喜欢的音乐",
+        epilog="Agent 请先读 AGENTS.md。预览止于 check。详见 docs/cli.md。",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("scan")
+    help_text = {
+        "scan": "按首尾曲名读取本机 Music 快照（包含首尾）",
+        "plan": "搜索网易云候选并断点保存，不写入收藏",
+        "whoami": "确认当前网易云账号 UID",
+        "web-login": "推荐登录方式，由用户在独立窗口扫码",
+        "login": "生成临时登录二维码",
+        "forget": "删除本地会话文件，保留顺序快照",
+        "reconcile": "查找已收藏版本并更新本地计划",
+        "check": "只读核对红心，输出待添加 ID 和计划摘要",
+        "apply": "添加缺失红心并验证已有收藏顺序",
+    }
+
+    def command(name):
+        return sub.add_parser(name, help=help_text[name], description=help_text[name])
+
+    s = command("scan")
     for name in ["start", "end", "output"]:
         s.add_argument(name)
     s.add_argument("--playlist", default="喜爱歌曲")
-    s.add_argument("--limit", type=int, default=80)
-    b = sub.add_parser("plan")
+    s.add_argument(
+        "--limit",
+        type=int,
+        default=80,
+        help="从列表顶部读取的最大条数，默认 80，上限 100",
+    )
+    b = command("plan")
     b.add_argument("source")
     b.add_argument("output")
     b.add_argument("--seed")
-    b.add_argument("--quota", type=int, default=5)
+    b.add_argument("--quota", type=int, default=5, help="本轮最多搜索几首，默认 5")
     for name in ["login", "web-login", "whoami", "forget"]:
-        sub.add_parser(name)
+        command(name)
     for name in ["check", "apply", "reconcile"]:
-        b = sub.add_parser(name)
+        b = command(name)
         b.add_argument("plan")
         b.add_argument("--uid", type=int, required=True)
         if name == "apply":
-            b.add_argument("--confirm-sha256", required=True)
+            b.add_argument(
+                "--confirm-sha256", required=True, help="最新 check 返回的完整 sha256"
+            )
     a = p.parse_args()
     if a.cmd == "scan":
         tracks = scan(a.start, a.end, a.limit, a.playlist)
