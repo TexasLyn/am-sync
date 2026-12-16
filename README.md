@@ -1,7 +1,5 @@
 # am-sync
 
-**作者** [TexasLyn](https://github.com/TexasLyn) · **AI 协作作者** OpenAI Codex
-
 把 Apple Music「喜爱歌曲」中指定的连续区间同步到网易云音乐「我喜欢的音乐」。适合在 macOS 终端使用，也可以交给有本机命令行权限的 Agent。只添加红心，不取消喜欢，不上传音频。
 
 Music 通过 Apple Events 逐条读取，网易云通过 HTTPS 查询和写入。无需 Computer Use、MeloX、浏览器插件或常驻服务器。首次登录需用户在独立的网易云官方网页窗口扫码。
