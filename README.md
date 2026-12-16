@@ -40,7 +40,7 @@ python3 sync.py reconcile "$PLAN" --uid "$ACCOUNT"
 python3 sync.py check "$PLAN" --uid "$ACCOUNT"
 ```
 
-reconcile 按候选 ID 分批查询红心，将已有的同曲版本标记为 existing，避免重复添加单曲版和专辑版。请检查计划中的 source、match、candidates 和 status。check 只读，输出计划摘要 sha256 和待添加 ID 列表 missing_before。
+reconcile 按候选 ID 分批查询红心。跨版本查重允许 3 秒时长差，默认选择最早收藏的候选，并在 liked_editions 中保留命中的全部 ID。已有多个版本时不会自动删除。请检查计划中的 source、match、candidates 和 status。check 只读，输出计划摘要 sha256 和待添加 ID 列表 missing_before。
 
 | 状态 | 含义 | apply 行为 |
 | --- | --- | --- |
@@ -61,6 +61,14 @@ python3 sync.py check "$PLAN" --uid "$ACCOUNT"
 ```
 
 按源列表从后往前处理。每次写入前复查，添加后等待两秒再回读。若写入超时或回读失败，先重新 check。验收时同时报告 review 数和 missing_before，后者为空仅说明已选目标全部有红心。已有收藏不会重新排序。摘要只确认计划内容未变，不能代替用户授权。
+
+## 顺序保护
+
+apply 写入前按目标歌名和主艺人再次搜索候选，包括使用种子 ID 的计划。遇到已有相近版本、批内重复或检索结果不足会停止，不会自动取消喜欢。查重仅覆盖计划中的候选与本次搜索返回的前 12 条，无法保证识别所有异名、跨语言或时长不同的录音。
+
+为核对顺序，reconcile 和 apply 会读取本人网易云红心歌单的 ID 和收藏时间序列，不逐首下载全库元数据。有待写入项时，apply 在本机会话目录保存 order-*.json，包含写入前序列、账号、计划摘要和待写入 ID。快照仅供核查，无法恢复服务端历史收藏时间。forget 不会删除快照。
+
+写入前后和整批结束时逐项检查原有 ID 的相对顺序与时间。仅允许本轮新增歌曲按预期插入顶部。若检测到并发编辑、服务端延迟或顺序变化，停止后续操作，不自动回滚。请先运行 check 并核对快照，勿盲目重试。只有最终输出 order_verified 为 true 才表示通过顺序检查。
 
 ## 跨语言和断点复核
 

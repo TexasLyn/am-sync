@@ -188,7 +188,7 @@ def build(src, path, seed, quota):
     valid(src)
     need(
         all(
-            k in {str(i) for i in range(1, len(src) + 1)} and type(v) == int and v > 0
+            k in {str(i) for i in range(1, len(src) + 1)} and type(v) is int and v > 0
             for k, v in seed.items()
         ),
         "invalid seed",
@@ -228,7 +228,7 @@ def summary(out):
         **{
             k: sum(r["status"] == k for r in out)
             for k in ["pending", "matched", "review", "existing"]
-        }
+        },
     )
 
 
@@ -238,7 +238,7 @@ def account(jar):
         "login required or insecure session",
     )
     uid = (api("w/nuser/account/get", {}, jar).get("account") or {}).get("id")
-    need(type(uid) == int and uid > 0, "login required")
+    need(type(uid) is int and uid > 0, "login required")
     return uid
 
 
@@ -281,7 +281,7 @@ def liked(ids):
     need(r.get("code") == 200, "like check code " + str(r.get("code")))
     a = r.get("ids", r.get("data"))
     need(
-        isinstance(a, list) and all(type(i) == int and i in ids for i in a),
+        isinstance(a, list) and all(type(i) is int and i in ids for i in a),
         "unknown like response schema",
     )
     return set(a)
@@ -295,14 +295,61 @@ def check_many(ids):
     return found
 
 
-def alternatives(row):
+def favorite_order(uid):
+    """Only fetch ID/time order. Do not enumerate the library's song metadata."""
+    playlists = api("user/playlist", dict(uid=uid, offset=0, limit=1), JAR)
+    ids = [
+        p["id"]
+        for p in playlists.get("playlist", [])
+        if p.get("specialType") == 5 and p.get("userId") == uid
+    ]
+    need(len(ids) == 1, "cannot identify favorites playlist")
+    res = api("v6/playlist/detail", dict(id=ids[0], n=1, s=0), JAR)
+    p = res.get("playlist", {})
+    need(
+        res.get("code") == 200
+        and p.get("userId") == uid
+        and p.get("specialType") == 5
+        and p.get("id") == ids[0],
+        "invalid favorites playlist",
+    )
+    order = [(k["id"], k["at"]) for k in p["trackIds"]]
+    need(
+        len(order) >= p["trackCount"]
+        and all(type(i) is int and type(at) is int for i, at in order),
+        "incomplete order data",
+    )
+    return order
+
+
+def verify_order(before, after, added):
+    need(
+        [i for i, _ in after[: len(added)]] == list(reversed(added))
+        and after[len(added) :] == before,
+        "favorites order or timestamps changed; inspect snapshot before retrying",
+    )
+
+
+def identity(song):
+    return norm(simple(song["title"])), norm(song["artists"][0])
+
+
+def alternatives(row, extra=()):
     t = row["source"]
     title, artist = target(t)
-    for m in row.get("candidates", []):
-        if (
-            norm(simple(m["title"])) == norm(simple(title))
-            and norm(artist) in map(norm, m["artists"])
-            and abs(m["seconds"] - t["seconds"]) <= 2
+    refs = [(norm(simple(title)), norm(artist), t["seconds"])]
+    if row.get("match"):
+        m = row["match"]
+        refs.append((*identity(m), m["seconds"]))
+    pool = row.get("candidates", []) + list(extra)
+    if row.get("match"):
+        pool.append(row["match"])
+    for m in {m["id"]: m for m in pool}.values():
+        if any(
+            norm(simple(m["title"])) == name
+            and ar in map(norm, m["artists"])
+            and abs(m["seconds"] - seconds) <= 3
+            for name, ar, seconds in refs
         ):
             yield m
 
@@ -310,22 +357,69 @@ def alternatives(row):
 def reconcile(out, uid, path):
     valid([r["source"] for r in out])
     need(account(JAR) == uid, "wrong account")
+    order = favorite_order(uid)
+    times = dict(order)
     old = check_many([m["id"] for r in out for m in alternatives(r)])
+    need(old <= times.keys(), "inconsistent favorites data")
     for r in out:
-        if r["status"] not in ("matched", "review"):
+        if r["status"] not in ("matched", "review", "existing"):
             continue
-        candidate = next((m for m in alternatives(r) if m["id"] in old), None)
-        if candidate:
-            r.update(status="existing", match=candidate)
+        found = sorted(
+            (m for m in alternatives(r) if m["id"] in old), key=lambda m: times[m["id"]]
+        )
+        if found:
+            r.update(
+                status="existing",
+                match=found[0],
+                liked_editions=[m["id"] for m in found],
+            )
+        elif r["status"] == "existing":
+            raise ValueError("previously liked song missing, review again")
     save(path, out)
     return summary(out)
+
+
+def preflight(out, missing, before):
+    known = {i for i, _ in before}
+    planned = [
+        r["match"]
+        for r in out
+        if r["status"] in ("matched", "existing") and r["match"]["id"] in known
+    ]
+    for row in out:
+        if row["status"] != "matched" or row["match"]["id"] not in missing:
+            continue
+        m = row["match"]
+        need(m["id"] not in known, "already in playlist; refresh")
+        need(
+            not any(
+                identity(m) == identity(o) and abs(m["seconds"] - o["seconds"]) <= 3
+                for o in planned
+            ),
+            "duplicate editions in batch",
+        )
+        planned.append(m)
+        # Re-query even seeded plans and old plans with truncated candidate lists.
+        time.sleep(2)
+        hits = search(simple(m["title"]) + " " + m["artists"][0])
+        need(hits, "empty edition search; review before applying")
+        choices = list(alternatives(row, hits))
+        hit_ids = {h["id"] for h in hits}
+        need(
+            any(x["id"] in hit_ids for x in choices),
+            "edition search inconclusive",
+        )
+        need(
+            not any(x["id"] in known for x in choices),
+            "already liked edition found; review plan",
+        )
 
 
 def sync(out, uid, write=False):
     valid([r["source"] for r in out])
     need(account(JAR) == uid, "wrong account")
     covered = [r["match"]["id"] for r in out if r["status"] == "existing"]
-    need(all(type(i) == int and i > 0 for i in covered), "invalid existing ID")
+    need(all(type(i) is int and i > 0 for i in covered), "invalid existing ID")
     need(
         set(covered) == check_many(covered),
         "previously liked song missing, review again",
@@ -335,7 +429,7 @@ def sync(out, uid, write=False):
     ]
     ids = list(dict.fromkeys(m["id"] for t, m in pairs))
     need(
-        (ids or covered) and all(type(i) == int and i > 0 for i in ids),
+        (ids or covered) and all(type(i) is int and i > 0 for i in ids),
         "no valid matches",
     )
     actual = details(ids)
@@ -354,11 +448,26 @@ def sync(out, uid, write=False):
     need(not other, "another edition already liked, run reconcile")
     missing = [i for i in ids if i not in old]
     added = []
+    report = {}
     if write:
+        before = favorite_order(uid)
+        need(
+            (old | set(covered)) <= {i for i, _ in before},
+            "inconsistent favorites data",
+        )
+        preflight(out, missing, before)
+        snapshot = STATE / ("order-" + str(time.time_ns()) + ".json")
+        if missing:
+            save(
+                snapshot,
+                dict(uid=uid, order=before, planned=missing, sha256=digest(out)),
+            )
+            report["snapshot"] = str(snapshot)
         need(len(ids) == len(pairs), "duplicate target ID")
         for i in missing:
-            if i in liked([i]):
-                continue
+            need(account(JAR) == uid, "account changed")
+            verify_order(before, favorite_order(uid), added)
+            need(i not in liked([i]), "favorites changed; check before retrying")
             r = api("song/like", dict(trackId=i, like="true", userid=uid), JAR)
             need(
                 r.get("code") == 200,
@@ -367,13 +476,17 @@ def sync(out, uid, write=False):
             time.sleep(2)
             need(i in liked([i]), "unverified " + str(i) + " stop and recheck")
             added.append(i)
+            verify_order(before, favorite_order(uid), added)
             print(dump(dict(verified=i)), flush=True)
+        verify_order(before, favorite_order(uid), added)
+        report["order_verified"] = True
     return dict(
         sha256=digest(out),
         uid=uid,
         existing=sorted(set(covered) | old),
         missing_before=missing,
         added=added,
+        **report,
     )
 
 
@@ -437,7 +550,7 @@ if __name__ == "__main__":
         print(dump(main()))
     except Exception as e:
         print(
-            dump(dict(error=str(e) if type(e) == ValueError else type(e).__name__)),
+            dump(dict(error=str(e) if type(e) is ValueError else type(e).__name__)),
             file=sys.stderr,
         )
         sys.exit(1)
